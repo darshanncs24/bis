@@ -1,0 +1,116 @@
+import random
+import numpy as np
+
+jobs_data = [
+    [(0, 3), (1, 2), (2, 2)],  
+    [(1, 2), (0, 4), (2, 4)],  
+    [(2, 4), (1, 3), (0, 1)]   
+]
+
+num_jobs = len(jobs_data)
+num_machines = 3
+
+operations = []
+for job_idx, job_ops in enumerate(jobs_data):
+    for op_idx, (machine, duration) in enumerate(job_ops):
+        operations.append({
+            'id': len(operations),
+            'job': job_idx,
+            'op_seq': op_idx,
+            'machine': machine,
+            'duration': duration
+        })
+
+num_operations = len(operations)
+
+num_ants = 20
+num_iterations = 100
+alpha = 1.0          
+beta = 2.0           
+evaporation_rate = 0.2
+Q = 100.0            
+
+pheromones = np.ones((num_operations, num_operations)) * 0.1
+
+def calculate_makespan(op_sequence):
+    machine_free_time = np.zeros(num_machines)
+    job_free_time = np.zeros(num_jobs)
+    
+    for op in op_sequence:
+        job = op['job']
+        machine = op['machine']
+        duration = op['duration']
+        
+        start_time = max(machine_free_time[machine], job_free_time[job])
+        end_time = start_time + duration
+        
+        machine_free_time[machine] = end_time
+        job_free_time[job] = end_time
+        
+    return max(machine_free_time)
+
+best_sequence = None
+best_makespan = float('inf')
+
+for iteration in range(num_iterations):
+    ant_sequences = []
+    ant_makespans = []
+    
+    for ant in range(num_ants):
+        job_next_op_idx = np.zeros(num_jobs, dtype=int)
+        sequence = []
+        current_op = None
+        
+        for step in range(num_operations):
+            eligible_ops = []
+            for j_idx in range(num_jobs):
+                current_step_for_job = job_next_op_idx[j_idx]
+                for op in operations:
+                    if op['job'] == j_idx and op['op_seq'] == current_step_for_job:
+                        eligible_ops.append(op)
+                        break
+                        
+            probabilities = []
+            for op in eligible_ops:
+                if current_op is None:
+                    tau = 0.1 ** alpha
+                else:
+                    tau = pheromones[current_op['id']][op['id']] ** alpha
+                
+                eta = (1.0 / op['duration']) ** beta
+                probabilities.append(tau * eta)
+                
+            sum_prob = sum(probabilities)
+            if sum_prob == 0:
+                probabilities = [1.0 / len(eligible_ops)] * len(eligible_ops)
+            else:
+                probabilities = [p / sum_prob for p in probabilities]
+                
+            selected_op = random.choices(eligible_ops, weights=probabilities, k=1)[0]
+            
+            sequence.append(selected_op)
+            job_next_op_idx[selected_op['job']] += 1
+            current_op = selected_op
+            
+        makespan = calculate_makespan(sequence)
+        ant_sequences.append(sequence)
+        ant_makespans.append(makespan)
+        
+        if makespan < best_makespan:
+            best_makespan = makespan
+            best_sequence = sequence
+
+    pheromones *= (1 - evaporation_rate)
+    
+    for seq, makespan in zip(ant_sequences, ant_makespans):
+        deposit = Q / makespan
+        for idx in range(len(seq) - 1):
+            from_id = seq[idx]['id']
+            to_id = seq[idx + 1]['id']
+            pheromones[from_id][to_id] += deposit
+
+print("--- Optimization Complete ---")
+print(f"Minimum Found Makespan Duration: {best_makespan} time units\n")
+print("Execution Routing Sequence Order:")
+for step_num, op in enumerate(best_sequence, 1):
+    print(f" Step {step_num:02d} -> Run [Job {op['job']}, Op Sequence {op['op_seq']}] on Machine {op['machine']} (Takes {op['duration']} units)")
