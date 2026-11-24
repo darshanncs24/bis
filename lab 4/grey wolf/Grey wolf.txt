@@ -1,0 +1,161 @@
+import numpy as np
+from scipy.interpolate import CubicSpline
+
+
+class GWOPathPlanner:
+
+    def __init__(
+        self,
+        start,
+        goal,
+        obstacles,
+        bounds=(0, 100),
+        n_waypoints=4,
+        n_wolves=30,
+        max_iter=150,
+    ):
+        """
+        :param start: Tuple (x, y) start coordinate
+        :param goal: Tuple (x, y) target coordinate
+        :param obstacles: List of tuples (obs_x, obs_y, radius)
+        :param bounds: Tuple (min_coord, max_coord) for the 2D map
+        :param n_waypoints: Number of intermediate control points
+        :param n_wolves: Population size
+        :param max_iter: Number of optimization iterations
+        """
+        self.start = np.array(start, dtype=float)
+        self.goal = np.array(goal, dtype=float)
+        self.obstacles = obstacles
+        self.lb, self.ub = bounds
+        self.n_waypoints = n_waypoints
+        self.dim = n_waypoints * 2  # Each waypoint has x and y
+        self.n_wolves = n_wolves
+        self.max_iter = max_iter
+
+    def _generate_smooth_path(self, wolf_pos, num_samples=100):
+        """Connects start, intermediate waypoints, and goal using a cubic spline."""
+        waypoints = wolf_pos.reshape((self.n_waypoints, 2))
+        points = np.vstack([self.start, waypoints, self.goal])
+
+        # Parameterize by cumulative chord length to avoid loops
+        t = np.linspace(0, 1, len(points))
+        t_fine = np.linspace(0, 1, num_samples)
+
+        cs_x = CubicSpline(t, points[:, 0])
+        cs_y = CubicSpline(t, points[:, 1])
+
+        path_x = cs_x(t_fine)
+        path_y = cs_y(t_fine)
+        return np.column_stack((path_x, path_y))
+
+    def evaluate_fitness(self, wolf_pos):
+        """Calculates path length plus heavy penalties for obstacle collisions."""
+        path = self._generate_smooth_path(wolf_pos)
+
+        # 1. Calculate total Euclidean length
+        diffs = np.diff(path, axis=0)
+        length = np.sum(np.linalg.norm(diffs, axis=1))
+
+        # 2. Check obstacle collisions and safety margin violations
+        penalty = 0.0
+        safety_margin = 1.5
+        for obs_x, obs_y, radius in self.obstacles:
+            dists = np.linalg.norm(path - np.array([obs_x, obs_y]), axis=1)
+            violations = dists < (radius + safety_margin)
+            if np.any(violations):
+                # Penalize proportional to penetration depth
+                penetration = (radius + safety_margin) - dists[violations]
+                penalty += 1000.0 * np.sum(penetration) + 500.0
+
+        return length + penalty
+
+    def optimize(self):
+        # Initialize wolf positions randomly within map bounds
+        positions = np.random.uniform(self.lb, self.ub, (self.n_wolves, self.dim))
+
+        alpha_pos = np.zeros(self.dim)
+        alpha_score = float("inf")
+
+        beta_pos = np.zeros(self.dim)
+        beta_score = float("inf")
+
+        delta_pos = np.zeros(self.dim)
+        delta_score = float("inf")
+
+        for iteration in range(self.max_iter):
+            # Evaluate all wolves and update Alpha, Beta, Delta leaders
+            for i in range(self.n_wolves):
+                positions[i] = np.clip(positions[i], self.lb, self.ub)
+                fitness = self.evaluate_fitness(positions[i])
+
+                if fitness < alpha_score:
+                    delta_score, delta_pos = beta_score, beta_pos.copy()
+                    beta_score, beta_pos = alpha_score, alpha_pos.copy()
+                    alpha_score, alpha_pos = fitness, positions[i].copy()
+                elif fitness < beta_score:
+                    delta_score, delta_pos = beta_score, beta_pos.copy()
+                    beta_score, beta_pos = fitness, positions[i].copy()
+                elif fitness < delta_score:
+                    delta_score, delta_pos = fitness, positions[i].copy()
+
+            # Linearly decrease control parameter 'a' from 2 to 0
+            a = 2.0 - iteration * (2.0 / self.max_iter)
+
+            # Update positions of all Omega wolves
+            for i in range(self.n_wolves):
+                for d in range(self.dim):
+                    r1, r2 = np.random.rand(), np.random.rand()
+                    A1 = 2 * a * r1 - a
+                    C1 = 2 * r2
+                    D_alpha = abs(C1 * alpha_pos[d] - positions[i, d])
+                    X1 = alpha_pos[d] - A1 * D_alpha
+
+                    r1, r2 = np.random.rand(), np.random.rand()
+                    A2 = 2 * a * r1 - a
+                    C2 = 2 * r2
+                    D_beta = abs(C2 * beta_pos[d] - positions[i, d])
+                    X2 = beta_pos[d] - A2 * D_beta
+
+                    r1, r2 = np.random.rand(), np.random.rand()
+                    A3 = 2 * a * r1 - a
+                    C3 = 2 * r2
+                    D_delta = abs(C3 * delta_pos[d] - positions[i, d])
+                    X3 = delta_pos[d] - A3 * D_delta
+
+                    positions[i, d] = (X1 + X2 + X3) / 3.0
+
+        best_path = self._generate_smooth_path(alpha_pos)
+        return best_path, alpha_score
+
+
+# ==========================================
+# Example Execution
+# ==========================================
+if __name__ == "__main__":
+    start_point = (5, 5)
+    goal_point = (95, 95)
+
+    # Obstacles defined as (x, y, radius)
+    map_obstacles = [
+        (30, 30, 12),
+        (55, 50, 15),
+        (75, 25, 10),
+        (45, 80, 12),
+        (75, 75, 10),
+    ]
+
+    planner = GWOPathPlanner(
+        start=start_point,
+        goal=goal_point,
+        obstacles=map_obstacles,
+        n_waypoints=4,
+        n_wolves=40,
+        max_iter=200,
+    )
+
+    optimal_path, best_cost = planner.optimize()
+
+    print(f"Optimization Complete | Final Path Cost: {best_cost:.2f}")
+    print("First 5 trajectory coordinates (x, y):")
+    for pt in optimal_path[:5]:
+        print(f"  ({pt[0]:.2f}, {pt[1]:.2f})")

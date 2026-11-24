@@ -1,0 +1,130 @@
+import math
+import numpy as np
+
+
+class CuckooTestPrioritizer:
+
+    def __init__(
+        self,
+        coverage_matrix,
+        execution_times,
+        n_nests=15,
+        pa=0.25,
+        max_iter=100,
+    ):
+        self.cov = np.array(coverage_matrix, dtype=int)
+        self.times = np.array(execution_times, dtype=float)
+        self.n_tests, self.n_faults = self.cov.shape
+        self.n_nests = n_nests
+        self.pa = pa
+        self.max_iter = max_iter
+
+    def _decode_nest(self, nest):
+        return np.argsort(nest)
+
+    def evaluate_fitness(self, nest):
+        order = self._decode_nest(nest)
+        ordered_cov = self.cov[order]
+        ordered_times = self.times[order]
+
+        total_time = np.sum(ordered_times)
+        cumulative_times = np.cumsum(ordered_times)
+
+        fault_detection_times = []
+        for fault_idx in range(self.n_faults):
+            detecting_tests = np.flatnonzero(ordered_cov[:, fault_idx] == 1)
+            if detecting_tests.size > 0:
+                first_test_idx = detecting_tests.item(0)
+                fault_detection_times.append(cumulative_times[first_test_idx])
+            else:
+                fault_detection_times.append(total_time)
+
+        apfd_c = (
+            1.0
+            - (np.sum(fault_detection_times) / (total_time * self.n_faults))
+            + (1.0 / (2.0 * self.n_tests))
+        )
+        return apfd_c
+
+    def _levy_flight(self, beta=1.5):
+        sigma_u = (
+            math.gamma(1 + beta)
+            * math.sin(math.pi * beta / 2)
+            / (
+                math.gamma((1 + beta) / 2)
+                * beta
+                * (2 ** ((beta - 1) / 2))
+            )
+        ) ** (1 / beta)
+
+        u = np.random.normal(0, sigma_u, size=self.n_tests)
+        v = np.random.normal(0, 1, size=self.n_tests)
+        step = u / (np.abs(v) ** (1 / beta))
+        return step
+
+    def optimize(self):
+        nests = np.random.rand(self.n_nests, self.n_tests)
+        fitness = np.array([self.evaluate_fitness(n) for n in nests])
+
+        best_idx = np.argmax(fitness)
+        best_nest = nests[best_idx].copy()
+        best_fitness = fitness[best_idx]
+
+        for _ in range(self.max_iter):
+            i = np.random.randint(0, self.n_nests)
+            step_size = 0.01 * self._levy_flight() * (nests[i] - best_nest)
+            new_nest = np.clip(nests[i] + step_size, 0, 1)
+            new_fitness = self.evaluate_fitness(new_nest)
+
+            j = np.random.randint(0, self.n_nests)
+            if new_fitness > fitness[j]:
+                nests[j] = new_nest
+                fitness[j] = new_fitness
+
+            n_abandon = int(self.pa * self.n_nests)
+            worst_indices = np.argsort(fitness)[:n_abandon]
+            for idx in worst_indices:
+                nests[idx] = np.random.rand(self.n_tests)
+                fitness[idx] = self.evaluate_fitness(nests[idx])
+
+            current_best_idx = np.argmax(fitness)
+            if fitness[current_best_idx] > best_fitness:
+                best_fitness = fitness[current_best_idx]
+                best_nest = nests[current_best_idx].copy()
+
+        best_order = self._decode_nest(best_nest)
+        return best_order, best_fitness
+
+
+if __name__ == "__main__":
+    sample_coverage = np.zeros((6, 5), dtype=int)
+    sample_coverage[0, (0,)] = 1
+    sample_coverage[1, (1, 2)] = 1
+    sample_coverage[2, (3,)] = 1
+    sample_coverage[3, (0, 1, 4)] = 1
+    sample_coverage[4, (2, 3)] = 1
+    sample_coverage[5, (4,)] = 1
+
+    sample_times = np.array([12.0, 2.5, 5.0, 3.0, 10.0, 4.5])
+
+    optimizer = CuckooTestPrioritizer(
+        coverage_matrix=sample_coverage,
+        execution_times=sample_times,
+        n_nests=20,
+        pa=0.25,
+        max_iter=150,
+    )
+
+    default_order = np.arange(len(sample_times))
+    default_score = optimizer.evaluate_fitness(
+        np.linspace(0, 1, len(sample_times))
+    )
+
+    optimal_order, optimal_score = optimizer.optimize()
+
+    print(
+        f"Default Execution Order : {default_order.tolist()} | Cost-APFD Score: {default_score:.4f}"
+    )
+    print(
+        f"Optimal Execution Order : {optimal_order.tolist()} | Cost-APFD Score: {optimal_score:.4f}"
+    )
