@@ -1,0 +1,223 @@
+import random
+import numpy as np
+
+CODON_TABLE = {
+    "A": ["GCU", "GCC", "GCA", "GCG"],
+    "R": ["CGU", "CGC", "CGA", "CGG", "AGA", "AGG"],
+    "N": ["AAU", "AAC"],
+    "D": ["GAU", "GAC"],
+    "C": ["UGU", "UGC"],
+    "Q": ["CAA", "CAG"],
+    "E": ["GAA", "GAG"],
+    "G": ["GGU", "GGC", "GGA", "GGG"],
+    "H": ["CAU", "CAC"],
+    "I": ["AUU", "AUC", "AUA"],
+    "L": ["UUA", "UUG", "CUU", "CUC", "CUA", "CUG"],
+    "K": ["AAA", "AAG"],
+    "M": ["AUG"],
+    "F": ["UUU", "UUC"],
+    "P": ["CCU", "CCC", "CCA", "CCG"],
+    "S": ["UCU", "UCC", "UCA", "UCG", "AGU", "AGC"],
+    "T": ["ACU", "ACC", "ACA", "ACG"],
+    "W": ["UGG"],
+    "Y": ["UAU", "UAC"],
+    "V": ["GUU", "GUC", "GUA", "GUG"],
+    "*": ["UAA", "UAG", "UGA"],
+}
+
+CODON_WEIGHTS = {
+    "GCU": 0.45, "GCC": 1.00, "GCA": 0.35, "GCG": 0.25,
+    "CGU": 0.30, "CGC": 0.90, "CGA": 0.25, "CGG": 0.85, "AGA": 1.00, "AGG": 0.95,
+    "AAU": 0.70, "AAC": 1.00,
+    "GAU": 0.75, "GAC": 1.00,
+    "UGU": 0.70, "UGC": 1.00,
+    "CAA": 0.35, "CAG": 1.00,
+    "GAA": 0.65, "GAG": 1.00,
+    "GGU": 0.40, "GGC": 1.00, "GGA": 0.65, "GGG": 0.60,
+    "CAU": 0.60, "CAC": 1.00,
+    "AUU": 0.60, "AUC": 1.00, "AUA": 0.25,
+    "UUA": 0.15, "UUG": 0.30, "CUU": 0.30, "CUC": 0.50, "CUA": 0.15, "CUG": 1.00,
+    "AAA": 0.65, "AAG": 1.00,
+    "AUG": 1.00,
+    "UUU": 0.70, "UUC": 1.00,
+    "CCU": 0.80, "CCC": 1.00, "CCA": 0.75, "CCG": 0.30,
+    "UCU": 0.70, "UCC": 0.90, "UCA": 0.50, "UCG": 0.20, "AGU": 0.55, "AGC": 1.00,
+    "ACU": 0.60, "ACC": 1.00, "ACA": 0.65, "ACG": 0.30,
+    "UGG": 1.00,
+    "UAU": 0.65, "UAC": 1.00,
+    "GUU": 0.35, "GUC": 0.55, "GUA": 0.20, "GUG": 1.00,
+    "UAA": 0.50, "UAG": 0.40, "UGA": 1.00,
+}
+
+PAIR_ENERGY = {
+    ("G", "C"): -3.0, ("C", "G"): -3.0,
+    ("A", "U"): -2.0, ("U", "A"): -2.0,
+    ("G", "U"): -1.0, ("U", "G"): -1.0,
+}
+
+
+def estimate_mfe_and_structure(rna_seq, min_loop=3):
+  """Computes Minimum Free Energy (MFE) proxy and dot-bracket secondary structure."""
+  n = len(rna_seq)
+  dp = np.zeros((n, n), dtype=np.float32)
+
+  for length in range(min_loop + 1, n):
+    for i in range(n - length):
+      j = i + length
+      best = min(dp[i + 1, j], dp[i, j - 1])
+
+      pair_e = PAIR_ENERGY.get((rna_seq[i], rna_seq[j]), 0.0)
+      if pair_e < 0:
+        best = min(best, dp[i + 1, j - 1] + pair_e)
+
+      for k in range(i + 1, j):
+        if dp[i, k] + dp[k + 1, j] < best:
+          best = dp[i, k] + dp[k + 1, j]
+
+      dp[i, j] = best
+
+  structure = ["."] * n
+
+  def traceback(i, j):
+    if i >= j - min_loop:
+      return
+    if np.isclose(dp[i, j], dp[i + 1, j]):
+      traceback(i + 1, j)
+    elif np.isclose(dp[i, j], dp[i, j - 1]):
+      traceback(i, j - 1)
+    else:
+      pair_e = PAIR_ENERGY.get((rna_seq[i], rna_seq[j]), 0.0)
+      if pair_e < 0 and np.isclose(dp[i, j], dp[i + 1, j - 1] + pair_e):
+        structure[i] = "("
+        structure[j] = ")"
+        traceback(i + 1, j - 1)
+      else:
+        for k in range(i + 1, j):
+          if np.isclose(dp[i, j], dp[i, k] + dp[k + 1, j]):
+            traceback(i, k)
+            traceback(k + 1, j)
+            break
+
+  traceback(0, n - 1)
+  return float(dp[0, n - 1]), "".join(structure)
+
+
+def compute_cai(codons):
+  """Computes geometric mean Codon Adaptation Index (0 to 1)."""
+  weights = [CODON_WEIGHTS[c] for c in codons]
+  return float(np.exp(np.mean(np.log(weights))))
+
+
+def compute_gc_content(rna_seq):
+  gc = rna_seq.count("G") + rna_seq.count("C")
+  return gc / len(rna_seq)
+
+
+def evaluate_candidate(codons, target_gc=0.58, w_mfe=0.55, w_cai=0.35, w_gc=0.10):
+  rna_seq = "".join(codons)
+  mfe, structure = estimate_mfe_and_structure(rna_seq)
+  cai = compute_cai(codons)
+  gc = compute_gc_content(rna_seq)
+
+  norm_stability = min(1.0, abs(mfe) / (0.75 * len(rna_seq)))
+  gc_penalty = abs(gc - target_gc)
+
+  five_prime_paired = structure[:15].count("(") + structure[:15].count(")")
+  accessibility_penalty = (five_prime_paired / 15.0) * 0.15
+
+  fitness = (
+      (w_mfe * norm_stability)
+      + (w_cai * cai)
+      - (w_gc * gc_penalty)
+      - accessibility_penalty
+  )
+  return fitness, mfe, cai, gc, structure
+
+
+def optimize_mrna(
+    protein_seq, pop_size=40, generations=60, mutation_rate=0.12, seed=42
+):
+  random.seed(seed)
+  np.random.seed(seed)
+
+  population = [
+      [random.choice(CODON_TABLE[aa]) for aa in protein_seq]
+      for _ in range(pop_size)
+  ]
+
+  best_record = None
+  history = []
+
+  for gen in range(generations):
+    scored = []
+    for ind in population:
+      fit, mfe, cai, gc, struct = evaluate_candidate(ind)
+      scored.append((fit, mfe, cai, gc, struct, ind))
+
+    scored.sort(key=lambda x: x[0], reverse=True)
+    if best_record is None or scored[0][0] > best_record[0]:
+      best_record = scored[0]
+    history.append(best_record[0])
+
+    elite_count = max(2, pop_size // 5)
+    next_pop = [list(x[5]) for x in scored[:elite_count]]
+
+    while len(next_pop) < pop_size:
+      p1 = random.choice(scored[: pop_size // 2])[5]
+      p2 = random.choice(scored[: pop_size // 2])[5]
+      cut = random.randint(1, len(protein_seq) - 1)
+      child = list(p1[:cut] + p2[cut:])
+
+      for i, aa in enumerate(protein_seq):
+        if len(CODON_TABLE[aa]) > 1 and random.random() < mutation_rate:
+          child[i] = random.choice(CODON_TABLE[aa])
+      next_pop.append(child)
+
+    population = next_pop
+
+  return best_record, history
+
+
+if __name__ == "__main__":
+  PROTEIN_INPUT = "MFVFLVLLPLVSSQCVNLTTRTQLPPAYTNSFTRGVYYPDKVFRSSVLHSTQ*"
+
+  baseline_codons = [
+      min(CODON_TABLE[aa], key=lambda c: CODON_WEIGHTS[c])
+      for aa in PROTEIN_INPUT
+  ]
+  base_fit, base_mfe, base_cai, base_gc, base_struct = evaluate_candidate(
+      baseline_codons
+  )
+
+  best_res, fitness_curve = optimize_mrna(
+      PROTEIN_INPUT, pop_size=35, generations=50
+  )
+  opt_fit, opt_mfe, opt_cai, opt_gc, opt_struct, opt_codons = best_res
+  opt_rna = "".join(opt_codons)
+
+  print("=" * 68)
+  print("INPUT PROTEIN SEQUENCE")
+  print("=" * 68)
+  print(f"Amino Acids ({len(PROTEIN_INPUT)} aa): {PROTEIN_INPUT}")
+
+  print("\n" + "=" * 68)
+  print("BASELINE (UNOPTIMIZED) vs. OPTIMIZED mRNA METRICS")
+  print("=" * 68)
+  print(f"{'Metric':<26} | {'Unoptimized':<16} | {'Optimized':<16}")
+  print("-" * 68)
+  print(f"{'Fitness Score':<26} | {base_fit:<16.4f} | {opt_fit:<16.4f}")
+  print(f"{'MFE Stability (kcal/mol)':<26} | {base_mfe:<16.2f} | {opt_mfe:<16.2f}")
+  print(f"{'Codon Adaptation (CAI)':<26} | {base_cai:<16.4f} | {opt_cai:<16.4f}")
+  print(f"{'GC Content (%)':<26} | {base_gc*100:<16.2f} | {opt_gc*100:<16.2f}")
+  print(
+      f"{'Paired Bases (%)':<26} |"
+      f" {(base_struct.count('(')*2/len(base_struct))*100:<16.1f} |"
+      f" {(opt_struct.count('(')*2/len(opt_struct))*100:<16.1f}"
+  )
+
+  print("\n" + "=" * 68)
+  
+  print("=" * 68)
+  print(f"mRNA ({len(opt_rna)} nt):\n{opt_rna}")
+  print(f"\nSecondary Structure:\n{opt_struct}")
+  print("=" * 68)

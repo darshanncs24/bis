@@ -1,0 +1,132 @@
+import time
+import matplotlib.pyplot as plt
+import numpy as np
+from sklearn.datasets import make_moons
+
+
+def cellular_clustering_numpy(points, grid_res=60, min_density=15, max_iter=200):
+  min_vals = points.min(axis=0)
+  max_vals = points.max(axis=0)
+  span = (max_vals - min_vals).max() + 1e-5
+  cell_size = span / grid_res
+
+  grid_coords = np.clip(
+      ((points - min_vals) / cell_size).astype(np.int32), 0, grid_res - 1
+  )
+  gx, gy = grid_coords[:, 0], grid_coords[:, 1]
+  flat_cell_ids = gy * grid_res + gx
+
+  density_grid = np.bincount(
+      flat_cell_ids, minlength=grid_res * grid_res
+  ).reshape(grid_res, grid_res)
+
+  active_mask = density_grid >= min_density
+  labels = np.where(
+      active_mask, np.arange(grid_res * grid_res).reshape(grid_res, grid_res), -1
+  )
+
+  steps_taken = 0
+  for step in range(max_iter):
+    steps_taken = step + 1
+    dens_pad = np.pad(density_grid, 1, constant_values=-1)
+    lbl_pad = np.pad(labels, 1, constant_values=-1)
+
+    n_dens = np.stack([
+        dens_pad[dy : dy + grid_res, dx : dx + grid_res]
+        for dy in range(3)
+        for dx in range(3)
+    ])
+    n_lbls = np.stack([
+        lbl_pad[dy : dy + grid_res, dx : dx + grid_res]
+        for dy in range(3)
+        for dx in range(3)
+    ])
+
+    valid = (n_dens >= min_density) & (n_lbls != -1)
+    score = np.where(
+        valid,
+        n_dens.astype(np.int64) * (grid_res * grid_res + 1) + n_lbls,
+        -1,
+    )
+
+    best_idx = np.argmax(score, axis=0)
+    new_labels = np.take_along_axis(n_lbls, best_idx[None, :, :], axis=0)[0]
+    new_labels = np.where(active_mask, new_labels, -1)
+
+    if np.array_equal(new_labels, labels):
+      break
+    labels = new_labels
+
+  raw_labels = labels.ravel()[flat_cell_ids]
+
+  unique_ids = np.unique(raw_labels)
+  clean_labels = np.full_like(raw_labels, -1)
+  cluster_idx = 0
+  for uid in unique_ids:
+    if uid != -1:
+      clean_labels[raw_labels == uid] = cluster_idx
+      cluster_idx += 1
+
+  return clean_labels, steps_taken, grid_coords
+
+
+GRID_RES = 60
+MIN_DENSITY = 15
+
+X, _ = make_moons(n_samples=100_000, noise=0.06, random_state=42)
+
+print("=" * 55)
+print("INPUT DATA & PARAMETERS")
+print("=" * 55)
+print(f"Dataset Shape      : {X.shape} (Rows, Features)")
+print(f"Grid Resolution    : {GRID_RES} x {GRID_RES} ({GRID_RES**2} total cells)")
+print(f"Min Cell Density   : {MIN_DENSITY} points/cell")
+print(
+    f"Feature 1 Range    : [{X[:, 0].min():.4f}, {X[:, 0].max():.4f}]"
+)
+print(
+    f"Feature 2 Range    : [{X[:, 1].min():.4f}, {X[:, 1].max():.4f}]"
+)
+print("\nFirst 10 Input Data Points (Feature 1, Feature 2):")
+for i in range(10):
+  print(f"  Point {i:2d}: [{X[i, 0]:8.4f}, {X[i, 1]:8.4f}]")
+
+t0 = time.perf_counter()
+labels, steps, grid_coords = cellular_clustering_numpy(
+    X, grid_res=GRID_RES, min_density=MIN_DENSITY
+)
+t1 = time.perf_counter()
+
+unique_clusters, counts = np.unique(labels, return_counts=True)
+n_clusters = len([c for c in unique_clusters if c != -1])
+
+print("\n" + "=" * 55)
+print("OUTPUT RESULTS & CLUSTER SUMMARY")
+print("=" * 55)
+print(f"Execution Time     : {(t1 - t0) * 1000:.2f} ms")
+print(f"Convergence Steps  : {steps} cellular iterations")
+print(f"Clusters Discovered: {n_clusters}")
+
+print("\nCluster Point Distribution:")
+for cid, count in zip(unique_clusters, counts):
+  label_name = "Noise (-1)" if cid == -1 else f"Cluster {cid}"
+  pct = (count / len(X)) * 100
+  print(f"  {label_name:12s}: {count:6,d} points ({pct:5.2f}%)")
+
+print("\nFirst 10 Input -> Grid Cell -> Output Cluster Mappings:")
+for i in range(10):
+  gx, gy = grid_coords[i]
+  out_lbl = "Noise (-1)" if labels[i] == -1 else f"Cluster {labels[i]}"
+  print(
+      f"  Point {i:2d} [{X[i, 0]:7.4f}, {X[i, 1]:7.4f}] "
+      f"-> Cell ({gx:2d}, {gy:2d}) -> {out_lbl}"
+  )
+print("=" * 55)
+
+idx = np.random.choice(len(X), 5000, replace=False)
+plt.figure(figsize=(8, 5))
+plt.scatter(X[idx, 0], X[idx, 1], c=labels[idx], cmap="tab10", s=6, alpha=0.8)
+plt.title(f"Parallel Cellular Clustering ({n_clusters} Clusters Found)")
+plt.xlabel("Feature 1")
+plt.ylabel("Feature 2")
+plt.show()
